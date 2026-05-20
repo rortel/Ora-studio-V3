@@ -12117,24 +12117,96 @@ OUTPUT JSON:
               const vmBgPrompt = buildShotPrompt("ghost-mannequin", { scene: job.scene, promptText: job.promptText }, promptCtx)
                 + " — A REAL HUMAN MODEL is fully visible in the frame wearing the product, full body or relevant body part for the framing. Never show the product alone without the wearer.";
 
+              // ── Detect campaign / poster intent from brief + label ──
+              // Brand-poster mode triggers on promotional context (sale,
+              // launch, holiday, event). It exploits gpt-image-2's ability
+              // to render legible typography in-image — the model bakes a
+              // headline, sub, bullets and a badge directly into the
+              // pixels, magazine-ad style (cf. the citrus soda KV the
+              // operator used as a reference). Lifestyle mode is the
+              // default: a real human wearer in a real-life scene.
+              const briefLower = (brief || "").toLowerCase();
+              const labelLowerForMode = (job.label || "").toLowerCase();
+              const sceneLowerForMode = (job.scene || "").toLowerCase();
+              const combined = `${briefLower} ${labelLowerForMode} ${sceneLowerForMode}`;
+              const isPosterIntent =
+                /\b(promo|promotion|sale|solde|soldes|discount|-\d+%|\d+%\s*off|deal|launch|lancement|nouveaut[ée]|new|drop|collection)\b/.test(combined) ||
+                /\b(f[êe]te|noel|noël|christmas|hanukkah|saint[- ]?valentin|valentine|p[èe]re|m[èe]re|father|mother|easter|p[âa]ques|halloween|black\s?friday|cyber\s?monday)\b/.test(combined) ||
+                /\b(campaign|campagne|advert|pub|key\s?visual|kv|poster|affiche|banner|bani[èe]re)\b/.test(combined);
+
+              const detectedWearer = detectWearerHint([productDescription || "", brief || "", job.scene || "", job.subject || ""]);
+              const wearerLockBlock = wearerDirective(detectedWearer) || (inferredGender === "men"
+                ? "WEARER LOCK (NON-NEGOTIABLE): the human in this image MUST be an adult MALE (man, 28-50). Masculine features. NEGATIVE: no woman, no female features."
+                : inferredGender === "women"
+                ? "WEARER LOCK (NON-NEGOTIABLE): the human in this image MUST be an adult FEMALE (woman, 22-45). Feminine features. NEGATIVE: no man, no male features."
+                : "WEARER LOCK: an adult human aged 25-45.");
+
+              // Build the final prompt according to detected mode.
+              // The fidelity directive enumerates every garment element the
+              // model must reproduce verbatim (embroidery character-for-
+              // character, logos, colour, neckline, etc.) so the polo's
+              // brand identifiers survive the regeneration.
+              const fidelityDirective =
+                "ABSOLUTE PRODUCT FIDELITY (non-negotiable): the garment is the EXACT same product as in the reference photo. Reproduce verbatim: base colour, every embroidery (text reproduced character-for-character, same colour, same location), every printed graphic, every patch, every label / hem tag, exact neckline shape, exact placket button count and colour, exact sleeve length and cuff style, exact hem length and finish, exact fit and fabric texture. If the reference shows red 'PAPA POULE' embroidery on the left chest, the output MUST show exactly 'PAPA POULE' in the same red on the left chest (not 'Papa', not 'PAPAPOULE', not a generic monogram). The wearer is NEW, the garment is IDENTICAL.";
+
+              const noMannequinDirective =
+                "REPLACE THE DISPLAY FIXTURE WITH A REAL HUMAN. If the reference photo shows the product on a headless mannequin, a torso form, a hanger, a flat-lay surface, a stand, a bust, or any other display fixture, DO NOT preserve that fixture. The output must show the SAME GARMENT being worn by a REAL HUMAN MODEL — a living person with a head, face, hands, arms, full body posture appropriate to the framing. The mannequin / fixture / stand from the reference MUST NOT appear in the output. Generate a believable wearer, photographed in a real-life environment.";
+
+              let g2Prompt: string;
+              if (isPosterIntent) {
+                // BRAND POSTER MODE — commercial magazine ad / KV style.
+                // gpt-image-2 renders typography in-image. We hand it the
+                // headline and the layout cues; the polo is the hero,
+                // worn by a human (not a mannequin), with the campaign
+                // copy baked into the frame.
+                const headline = (job.overlayText || job.twistElement || job.label || "").toString().slice(0, 40).trim() || "FÊTE DES PÈRES";
+                const subhead = (brief || "").split(/[.!?\n]/)[0].slice(0, 80).trim();
+                g2Prompt = [
+                  `COMMERCIAL CAMPAIGN POSTER — magazine ad / key-visual style, premium quality, bold composition.`,
+                  ``,
+                  `THE HERO: a REAL HUMAN MODEL wearing the exact garment from the reference photo, in a believable real-life scene that matches the brief.`,
+                  ``,
+                  noMannequinDirective,
+                  ``,
+                  wearerLockBlock,
+                  ``,
+                  fidelityDirective,
+                  ``,
+                  `TYPOGRAPHY (must be rendered IN the image, perfectly legible, no gibberish — use a clean modern sans-serif unless the brand kit says otherwise):`,
+                  `- HEADLINE (top of frame, large, high contrast): "${headline}"`,
+                  subhead ? `- SUBHEAD (just under headline, smaller): "${subhead}"` : null,
+                  `- The brand name from the reference garment is reproduced exactly on the garment itself; do NOT duplicate it elsewhere in the layout unless the brief asks.`,
+                  ``,
+                  `SCENE: ${job.scene}`,
+                  ``,
+                  `Composition: hero centered or rule-of-thirds, eye-level or slight low angle, atmospheric depth, golden / editorial lighting, premium magazine quality. Aspect ratio matches the platform.`,
+                ].filter(Boolean).join("\n");
+              } else {
+                // LIFESTYLE MODE — real human wearing the product in a
+                // real scene. Same fidelity + no-mannequin constraints,
+                // no in-image typography (text is added by the social
+                // caption layer downstream).
+                g2Prompt = [
+                  `LIFESTYLE PHOTOGRAPHY — a real human model wearing the exact garment from the reference photo, in a believable real-life situation.`,
+                  ``,
+                  noMannequinDirective,
+                  ``,
+                  wearerLockBlock,
+                  ``,
+                  fidelityDirective,
+                  ``,
+                  `SCENE: ${job.scene}`,
+                  ``,
+                  `Composition: documentary / editorial lifestyle, eye-level framing, candid posture, atmospheric depth, natural lighting. Photorealistic. No rendered text or letters in the image — captions and headlines are added by a separate downstream layer.`,
+                ].join("\n");
+              }
+
               // ── Primary: gpt-image-2 /edits with the source product photo ──
-              // gpt-image-2 processes input images at high fidelity by default,
-              // so the polo logo / colour / cut is reproduced verbatim while
-              // the model invents a plausible wearer + scene. This fixes the
-              // long-standing "Polo Papa Poule -> blonde woman" drift because
-              // (a) the wearer-lock directive in vmBgPrompt actually lands and
-              // (b) the source photo prevents brand drift. Falls back to
-              // Photoroom Virtual Model on any failure to keep the pack
-              // resilient if OpenAI rate-limits or the org isn't verified.
-              //
-              // FIDELITY DIRECTIVE: low-quality gpt-image-2 was producing a
-              // "look-alike" polo without the brand embroidery / logo / hem
-              // tag. We bump to quality:"high" (~$0.21/image vs $0.006) AND
-              // we append an explicit pixel-perfect directive enumerating
-              // every element the model must reproduce verbatim. The cost
-              // increase is acceptable because (a) one credible apparel
-              // shot is worth 30 generic ones, (b) the alternative path
-              // (Photoroom Virtual Model) has the wrong-gender bug.
+              // The fidelity directive + no-mannequin directive together
+              // tell the model to keep the garment identical while
+              // swapping the mannequin / display fixture for a real human
+              // and a real scene. Mode brand-poster also bakes typography
+              // into the frame for commercial campaign output.
               if (isGptImage2Enabled()) {
                 const sizeMap: Record<string, "1024x1024" | "1024x1536" | "1536x1024"> = {
                   "1:1": "1024x1024",
@@ -12142,10 +12214,9 @@ OUTPUT JSON:
                   "16:9": "1536x1024", "4:3": "1536x1024", "3:2": "1536x1024",
                 };
                 const g2Size = sizeMap[job.aspectRatio] || "1024x1024";
-                const fidelityCap =
-                  "\n\nABSOLUTE PRODUCT FIDELITY (non-negotiable): the garment in the OUTPUT must be a verbatim reproduction of the garment in the REFERENCE photo. Reproduce every single visible detail: exact base colour, exact secondary colour(s), every embroidery (text, monogram, badge, crest, name, logo) reproduced character-for-character at the same location and the same colour, every printed graphic, every patch, every label / hem tag / sleeve tag, exact neckline shape (crew / V / polo collar with placket), exact placket button count and colour, exact sleeve length and cuff style, exact hem length and finish, exact fit (slim / regular / oversized), exact fabric weight and texture (knit / piqué / jersey / heavy / light). If the reference shows a red 'PAPA POULE' embroidery on the left chest, the output MUST show exactly 'PAPA POULE' in the same red on the left chest — not 'Papa', not 'PAPAPOULE', not 'Papa Poul', not a generic monogram. If the reference shows a small crown logo at the hem, the output MUST show exactly that crown logo at that hem position. ANY deviation on these elements = the output is REJECTED and must be regenerated. The wearer changes, the garment is identical.";
+                console.log(`[surprise-me] gpt-image-2 mode=${isPosterIntent ? "poster" : "lifestyle"} wearer=${detectedWearer || inferredGender || "auto"} for ${job.label}`);
                 const g2 = await callGptImage2({
-                  prompt: vmBgPrompt + fidelityCap,
+                  prompt: g2Prompt,
                   productImageUrl: productRef,
                   size: g2Size,
                   quality: "medium",
@@ -12155,9 +12226,9 @@ OUTPUT JSON:
                 });
                 if (g2.ok) {
                   const persistedG2 = await persistOne(g2.url, job.fileName, job.platform);
-                  return { platform: job.platform, aspectRatio: job.aspectRatio, label: job.label, fileName: job.fileName, twistElement: job.twistElement, caption: job.caption, status: "ok", imageUrl: persistedG2 || g2.url, provider: g2.provider };
+                  return { platform: job.platform, aspectRatio: job.aspectRatio, label: job.label, fileName: job.fileName, twistElement: job.twistElement, caption: job.caption, status: "ok", imageUrl: persistedG2 || g2.url, provider: `${g2.provider}/${isPosterIntent ? "poster" : "lifestyle"}` };
                 }
-                console.log(`[surprise-me] gpt-image-2 edit failed for ${job.label}, falling back to Photoroom Virtual Model: ${g2.error}`);
+                console.log(`[surprise-me] gpt-image-2 ${isPosterIntent ? "poster" : "lifestyle"} failed for ${job.label}, falling back to Photoroom Virtual Model: ${g2.error}`);
               }
 
               const vm = await runPhotoroomVirtualModel({
