@@ -11784,7 +11784,7 @@ OUTPUT JSON:
     // ── Persist helper ──
     await ensureGeneratedAssetsBucket();
     const sb = supabaseAdmin();
-    const persistOne = async (sourceUrl: string, fileName: string, platform: string): Promise<string | null> => {
+    const persistOne = async (sourceUrl: string, fileName: string, platform: string, opts: { skipLogo?: boolean } = {}): Promise<string | null> => {
       try {
         let ct: string = "image/jpeg";
         let buf: Uint8Array | null = null;
@@ -11796,7 +11796,16 @@ OUTPUT JSON:
         // are common and not decoded by imagescript). Skipped for video
         // poster frames (.mp4 ext) so the logo doesn't sit awkwardly on a
         // stale frame of a moving clip.
-        if (logoUrl && !fileName.toLowerCase().endsWith(".mp4")) {
+        //
+        // skipLogo flag: callers that produce a fully self-branded image
+        // (gpt-image-2 outputs already carry the garment's own embroidery
+        // and brand marks via the source reference photo) pass skipLogo:
+        // true to avoid the expensive imagescript CPU pass — which was
+        // costing 1.4-6.1s per image and blowing Supabase Edge's CPU
+        // budget on a 6-shot pack. Production logs after the gpt-image-2
+        // wiring showed CPU Time exceeded errors exactly at the
+        // composite-logo step.
+        if (logoUrl && !fileName.toLowerCase().endsWith(".mp4") && !opts.skipLogo) {
           const t0 = Date.now();
           const composited = await compositeImageWithLogo(sourceUrl, logoUrl);
           if (composited) {
@@ -12110,7 +12119,7 @@ OUTPUT JSON:
                     campaignSlug,
                   });
                   if (gPack.ok) {
-                    const persistedPack = await persistOne(gPack.url, job.fileName, job.platform);
+                    const persistedPack = await persistOne(gPack.url, job.fileName, job.platform, { skipLogo: true });
                     return { platform: job.platform, aspectRatio: job.aspectRatio, label: job.label, fileName: job.fileName, twistElement: job.twistElement, caption: job.caption, status: "ok", imageUrl: persistedPack || gPack.url, provider: `${gPack.provider}/packshot` };
                   }
                   console.log(`[surprise-me] gpt-image-2 packshot failed for ${job.label}, falling back to Photoroom Ghost Mannequin: ${gPack.error}`);
@@ -12264,7 +12273,7 @@ OUTPUT JSON:
                   campaignSlug,
                 });
                 if (g2.ok) {
-                  const persistedG2 = await persistOne(g2.url, job.fileName, job.platform);
+                  const persistedG2 = await persistOne(g2.url, job.fileName, job.platform, { skipLogo: true });
                   return { platform: job.platform, aspectRatio: job.aspectRatio, label: job.label, fileName: job.fileName, twistElement: job.twistElement, caption: job.caption, status: "ok", imageUrl: persistedG2 || g2.url, provider: `${g2.provider}/${isPosterIntent ? "poster" : "lifestyle"}` };
                 }
                 console.log(`[surprise-me] gpt-image-2 ${isPosterIntent ? "poster" : "lifestyle"} failed for ${job.label}, falling back to Photoroom Virtual Model: ${g2.error}`);
