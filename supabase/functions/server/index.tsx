@@ -12077,6 +12077,45 @@ OUTPUT JSON:
             //    in scene, which is what almost every apparel pack expects.
             if (jobIsApparel) {
               if (styleNoHuman) {
+                // ── PACKSHOT MODE (no human in frame) ──
+                // Studio / magazine / minimal styles intentionally show
+                // the product without a wearer. Try gpt-image-2 first
+                // because it can render typography / packshot scenes
+                // with the source garment intact; fall back to Photoroom
+                // Ghost Mannequin on failure.
+                if (isGptImage2Enabled()) {
+                  const sizeMap: Record<string, "1024x1024" | "1024x1536" | "1536x1024"> = {
+                    "1:1": "1024x1024",
+                    "9:16": "1024x1536", "4:5": "1024x1536", "3:4": "1024x1536", "2:3": "1024x1536",
+                    "16:9": "1536x1024", "4:3": "1536x1024", "3:2": "1536x1024",
+                  };
+                  const packshotSize = sizeMap[job.aspectRatio] || "1024x1024";
+                  const packshotPrompt = [
+                    `PRODUCT PACKSHOT — premium studio / magazine / editorial style. The garment is the hero, NO human model, NO mannequin, NO display fixture. The garment floats or rests in an atmospheric scene.`,
+                    ``,
+                    `ABSOLUTE PRODUCT FIDELITY (non-negotiable): the garment is the EXACT same product as in the reference photo. Reproduce verbatim: base colour, every embroidery (text reproduced character-for-character, same colour, same location), every printed graphic, every patch, every label / hem tag, exact neckline shape, exact placket button count and colour, exact sleeve length and cuff style, exact hem length and finish, exact fit and fabric texture. If the reference shows red 'PAPA POULE' embroidery on the left chest, the output MUST show exactly 'PAPA POULE' in the same red on the left chest.`,
+                    ``,
+                    `SCENE: ${job.scene}`,
+                    ``,
+                    `Composition: ${styleId === "magazine" ? "editorial magazine spread, bold typography hint, high contrast lighting" : styleId === "minimal" ? "clean minimalist composition, soft daylight, lots of negative space" : "studio packshot, controlled lighting, premium catalogue quality"}. Aspect ratio matches the platform. NO rendered text or letters in the image (captions stay in the social layer downstream) — only the garment's own brand identifiers (embroidery, printed logos).`,
+                  ].join("\n");
+                  console.log(`[surprise-me] gpt-image-2 packshot mode (style=${styleId}) for ${job.label}`);
+                  const gPack = await callGptImage2({
+                    prompt: packshotPrompt,
+                    productImageUrl: productRef,
+                    size: packshotSize,
+                    quality: "medium",
+                    outputFormat: "webp",
+                    userId: user.id,
+                    campaignSlug,
+                  });
+                  if (gPack.ok) {
+                    const persistedPack = await persistOne(gPack.url, job.fileName, job.platform);
+                    return { platform: job.platform, aspectRatio: job.aspectRatio, label: job.label, fileName: job.fileName, twistElement: job.twistElement, caption: job.caption, status: "ok", imageUrl: persistedPack || gPack.url, provider: `${gPack.provider}/packshot` };
+                  }
+                  console.log(`[surprise-me] gpt-image-2 packshot failed for ${job.label}, falling back to Photoroom Ghost Mannequin: ${gPack.error}`);
+                }
+
                 const ghost = await runPhotoroomGhostMannequin({
                   productImageUrl: productRef,
                   bgPrompt: buildShotPrompt("ghost-mannequin", { scene: job.scene, promptText: job.promptText }, promptCtx),
