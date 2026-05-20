@@ -12148,7 +12148,7 @@ OUTPUT JSON:
                   prompt: vmBgPrompt + fidelityCap,
                   productImageUrl: productRef,
                   size: g2Size,
-                  quality: "high",
+                  quality: "medium",
                   outputFormat: "webp",
                   userId: user.id,
                   campaignSlug,
