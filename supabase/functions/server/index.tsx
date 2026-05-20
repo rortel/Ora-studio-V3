@@ -252,6 +252,37 @@ function isSafePublicUrl(raw: string): { ok: true; url: URL } | { ok: false; rea
   return { ok: true, url: u };
 }
 
+// ── DIAGNOSTIC: gpt-image-2 round-trip test (admin only via /debug guard) ──
+// POST /debug/gpt-image-2-test
+// Body: { prompt: string, productImageUrl?: string, size?: string, quality?: string, outputFormat?: string }
+// Returns: { ok, url?, provider?, latencyMs?, costUsd?, error? }
+//
+// Lets the operator validate quality + latency + cost on a real product
+// photo before wiring gpt-image-2 into the Surprise Me pipeline. The
+// global /debug/* middleware already enforces requireAdmin, so this
+// endpoint can never be hit by anonymous traffic.
+app.post("/debug/gpt-image-2-test", async (c) => {
+  try {
+    const body = c.get("parsedBody") || (await c.req.json().catch(() => ({})));
+    const prompt = String(body?.prompt || "").trim();
+    if (!prompt) return c.json({ ok: false, error: "prompt required" }, 400);
+
+    const result = await callGptImage2({
+      prompt,
+      productImageUrl: body?.productImageUrl ? String(body.productImageUrl) : undefined,
+      size: body?.size || "1024x1024",
+      quality: body?.quality || "medium",
+      outputFormat: body?.outputFormat || "webp",
+      userId: "admin-test",
+      campaignSlug: "debug-gpt-image-2",
+    });
+
+    return c.json(result);
+  } catch (err: any) {
+    return c.json({ ok: false, error: String(err?.message || err) }, 500);
+  }
+});
+
 // ── IMAGE PROXY — bypass CORS for external image URLs (DALL-E Azure Blob, etc.) ──
 app.get("/image-proxy", async (c) => {
   const url = c.req.query("url");
@@ -2920,6 +2951,143 @@ async function callPolloVideoStatus(taskId: string): Promise<{ state: string; vi
     return { state: st === "waiting" ? "queued" : "processing" };
   } catch (err) {
     return { state: "error", error: `Pollo status error: ${err}` };
+  }
+}
+
+// ─────────────────────────────────────────────────────────────
+// OpenAI gpt-image-2 — high-fidelity image generation + editing
+// ─────────────────────────────────────────────────────────────
+// Released March 2026. Single-pass replacement for the Photoroom +
+// Ideogram + Luma cascade we used before: when a productImageUrl is
+// supplied, /v1/images/edits is called with the source photo as input
+// and gpt-image-2 always treats it at high fidelity (the API doesn't
+// allow lowering input_fidelity on this model). The result respects
+// the product pixel-for-pixel while inventing the surrounding scene.
+//
+// Pricing (1024×1024):
+//   low    : $0.006
+//   medium : $0.053
+//   high   : $0.211
+//
+// Output: base64 → uploaded to Supabase Storage → 7-day signed URL
+// returned. Cost ledger entry written via logCost() in both success
+// and failure cases so the Admin dashboard tracks burn correctly.
+async function callGptImage2(opts: {
+  prompt: string;
+  productImageUrl?: string;
+  size?: "1024x1024" | "1024x1536" | "1536x1024" | "auto";
+  quality?: "low" | "medium" | "high" | "auto";
+  outputFormat?: "png" | "jpeg" | "webp";
+  campaignSlug?: string;
+  userId?: string;
+}): Promise<
+  | { ok: true; url: string; provider: string; latencyMs: number; costUsd: number }
+  | { ok: false; error: string }
+> {
+  const key = Deno.env.get("OPENAI_API_KEY");
+  if (!key) return { ok: false, error: "OPENAI_API_KEY not configured" };
+
+  const size = opts.size || "1024x1024";
+  const quality = opts.quality || "medium";
+  const outputFormat = opts.outputFormat || "webp";
+  const t0 = Date.now();
+
+  // Cost estimate per OpenAI gpt-image-2 pricing table (May 2026).
+  const COST_TABLE: Record<string, Record<string, number>> = {
+    "1024x1024": { low: 0.006, medium: 0.053, high: 0.211, auto: 0.053 },
+    "1024x1536": { low: 0.005, medium: 0.041, high: 0.165, auto: 0.041 },
+    "1536x1024": { low: 0.005, medium: 0.041, high: 0.165, auto: 0.041 },
+  };
+  const costUsd = (COST_TABLE[size] && COST_TABLE[size][quality]) ?? 0.053;
+  const provider = `openai/gpt-image-2/${quality}`;
+
+  try {
+    let res: Response;
+    if (opts.productImageUrl) {
+      // /v1/images/edits — pixel-perfect product anchor.
+      // Source image must be PNG/JPEG/WEBP and ≤ 50 MB.
+      const imgRes = await fetch(opts.productImageUrl, { signal: AbortSignal.timeout(15_000) });
+      if (!imgRes.ok) {
+        return { ok: false, error: `Source product image fetch failed: HTTP ${imgRes.status}` };
+      }
+      const imgBuf = await imgRes.arrayBuffer();
+      const contentType = imgRes.headers.get("content-type") || "image/png";
+      const ext = contentType.includes("jpeg") || contentType.includes("jpg") ? "jpg"
+                : contentType.includes("webp") ? "webp" : "png";
+      const fd = new FormData();
+      fd.append("model", "gpt-image-2");
+      fd.append("prompt", opts.prompt);
+      fd.append("size", size);
+      fd.append("quality", quality);
+      fd.append("output_format", outputFormat);
+      fd.append("image", new Blob([imgBuf], { type: contentType }), `product.${ext}`);
+      res = await fetch("https://api.openai.com/v1/images/edits", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}` },
+        body: fd,
+        signal: AbortSignal.timeout(120_000),
+      });
+    } else {
+      // /v1/images/generations — pure text-to-image.
+      res = await fetch("https://api.openai.com/v1/images/generations", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: "gpt-image-2",
+          prompt: opts.prompt,
+          size,
+          quality,
+          output_format: outputFormat,
+          n: 1,
+        }),
+        signal: AbortSignal.timeout(120_000),
+      });
+    }
+
+    const latencyMs = Date.now() - t0;
+    if (!res.ok) {
+      const txt = await res.text().catch(() => "");
+      console.log(`[gpt-image-2] HTTP ${res.status}: ${txt.slice(0, 300)}`);
+      logCost({ type: "image", model: "gpt-image-2", provider, costUsd: 0, revenueEur: 0, latencyMs, userId: opts.userId || "guest", success: false, campaignSlug: opts.campaignSlug }).catch(() => {});
+      return { ok: false, error: `gpt-image-2 HTTP ${res.status}: ${txt.slice(0, 300)}` };
+    }
+    const data: any = await res.json().catch(() => ({}));
+    const b64 = data?.data?.[0]?.b64_json;
+    if (!b64) {
+      logCost({ type: "image", model: "gpt-image-2", provider, costUsd: 0, revenueEur: 0, latencyMs, userId: opts.userId || "guest", success: false, campaignSlug: opts.campaignSlug }).catch(() => {});
+      return { ok: false, error: "gpt-image-2 returned no image data" };
+    }
+
+    // Upload to Supabase Storage with a 7-day signed URL. We don't
+    // re-host indefinitely because gpt-image-2 outputs are large (HD
+    // can be ~2-4MB each) and we want users to download / move to
+    // their own library quickly.
+    await ensureImageBankBucket();
+    const sb = supabaseAdmin();
+    const fileName = `gpt-image-2/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${outputFormat}`;
+    const buf = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const { error: upErr } = await sb.storage
+      .from(IMAGE_BANK_BUCKET)
+      .upload(fileName, buf, { contentType: `image/${outputFormat === "jpeg" ? "jpeg" : outputFormat}`, upsert: true });
+    if (upErr) {
+      return { ok: false, error: `Storage upload failed: ${upErr.message}` };
+    }
+    const { data: signed } = await sb.storage
+      .from(IMAGE_BANK_BUCKET)
+      .createSignedUrl(fileName, 7 * 24 * 3600);
+    if (!signed?.signedUrl) {
+      return { ok: false, error: "Failed to create signed URL" };
+    }
+
+    console.log(`[gpt-image-2] OK in ${latencyMs}ms quality=${quality} size=${size} cost=$${costUsd.toFixed(3)} ${opts.productImageUrl ? "(edit)" : "(generate)"}`);
+    logCost({ type: "image", model: "gpt-image-2", provider, costUsd, revenueEur: REVENUE_PER_TYPE.image, latencyMs, userId: opts.userId || "guest", success: true, campaignSlug: opts.campaignSlug }).catch(() => {});
+
+    return { ok: true, url: signed.signedUrl, provider, latencyMs, costUsd };
+  } catch (err: any) {
+    const latencyMs = Date.now() - t0;
+    console.log(`[gpt-image-2] exception in ${latencyMs}ms: ${err?.message || err}`);
+    logCost({ type: "image", model: "gpt-image-2", provider, costUsd: 0, revenueEur: 0, latencyMs, userId: opts.userId || "guest", success: false, campaignSlug: opts.campaignSlug }).catch(() => {});
+    return { ok: false, error: `gpt-image-2 exception: ${err?.message || err}` };
   }
 }
 
