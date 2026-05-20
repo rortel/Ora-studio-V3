@@ -12126,6 +12126,15 @@ OUTPUT JSON:
               // (b) the source photo prevents brand drift. Falls back to
               // Photoroom Virtual Model on any failure to keep the pack
               // resilient if OpenAI rate-limits or the org isn't verified.
+              //
+              // FIDELITY DIRECTIVE: low-quality gpt-image-2 was producing a
+              // "look-alike" polo without the brand embroidery / logo / hem
+              // tag. We bump to quality:"high" (~$0.21/image vs $0.006) AND
+              // we append an explicit pixel-perfect directive enumerating
+              // every element the model must reproduce verbatim. The cost
+              // increase is acceptable because (a) one credible apparel
+              // shot is worth 30 generic ones, (b) the alternative path
+              // (Photoroom Virtual Model) has the wrong-gender bug.
               if (isGptImage2Enabled()) {
                 const sizeMap: Record<string, "1024x1024" | "1024x1536" | "1536x1024"> = {
                   "1:1": "1024x1024",
@@ -12133,11 +12142,13 @@ OUTPUT JSON:
                   "16:9": "1536x1024", "4:3": "1536x1024", "3:2": "1536x1024",
                 };
                 const g2Size = sizeMap[job.aspectRatio] || "1024x1024";
+                const fidelityCap =
+                  "\n\nABSOLUTE PRODUCT FIDELITY (non-negotiable): the garment in the OUTPUT must be a verbatim reproduction of the garment in the REFERENCE photo. Reproduce every single visible detail: exact base colour, exact secondary colour(s), every embroidery (text, monogram, badge, crest, name, logo) reproduced character-for-character at the same location and the same colour, every printed graphic, every patch, every label / hem tag / sleeve tag, exact neckline shape (crew / V / polo collar with placket), exact placket button count and colour, exact sleeve length and cuff style, exact hem length and finish, exact fit (slim / regular / oversized), exact fabric weight and texture (knit / piqué / jersey / heavy / light). If the reference shows a red 'PAPA POULE' embroidery on the left chest, the output MUST show exactly 'PAPA POULE' in the same red on the left chest — not 'Papa', not 'PAPAPOULE', not 'Papa Poul', not a generic monogram. If the reference shows a small crown logo at the hem, the output MUST show exactly that crown logo at that hem position. ANY deviation on these elements = the output is REJECTED and must be regenerated. The wearer changes, the garment is identical.";
                 const g2 = await callGptImage2({
-                  prompt: vmBgPrompt,
+                  prompt: vmBgPrompt + fidelityCap,
                   productImageUrl: productRef,
                   size: g2Size,
-                  quality: "low",
+                  quality: "high",
                   outputFormat: "webp",
                   userId: user.id,
                   campaignSlug,
