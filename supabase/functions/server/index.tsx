@@ -12116,6 +12116,39 @@ OUTPUT JSON:
               console.log(`[surprise-me] inferred gender for ${job.label} = ${inferredGender || "undefined"} (urlSrc="${productPageUrl.slice(0, 80)}")`);
               const vmBgPrompt = buildShotPrompt("ghost-mannequin", { scene: job.scene, promptText: job.promptText }, promptCtx)
                 + " — A REAL HUMAN MODEL is fully visible in the frame wearing the product, full body or relevant body part for the framing. Never show the product alone without the wearer.";
+
+              // ── Primary: gpt-image-2 /edits with the source product photo ──
+              // gpt-image-2 processes input images at high fidelity by default,
+              // so the polo logo / colour / cut is reproduced verbatim while
+              // the model invents a plausible wearer + scene. This fixes the
+              // long-standing "Polo Papa Poule -> blonde woman" drift because
+              // (a) the wearer-lock directive in vmBgPrompt actually lands and
+              // (b) the source photo prevents brand drift. Falls back to
+              // Photoroom Virtual Model on any failure to keep the pack
+              // resilient if OpenAI rate-limits or the org isn't verified.
+              if (isGptImage2Enabled()) {
+                const sizeMap: Record<string, "1024x1024" | "1024x1536" | "1536x1024"> = {
+                  "1:1": "1024x1024",
+                  "9:16": "1024x1536", "4:5": "1024x1536", "3:4": "1024x1536", "2:3": "1024x1536",
+                  "16:9": "1536x1024", "4:3": "1536x1024", "3:2": "1536x1024",
+                };
+                const g2Size = sizeMap[job.aspectRatio] || "1024x1024";
+                const g2 = await callGptImage2({
+                  prompt: vmBgPrompt,
+                  productImageUrl: productRef,
+                  size: g2Size,
+                  quality: "low",
+                  outputFormat: "webp",
+                  userId: user.id,
+                  campaignSlug,
+                });
+                if (g2.ok) {
+                  const persistedG2 = await persistOne(g2.url, job.fileName, job.platform);
+                  return { platform: job.platform, aspectRatio: job.aspectRatio, label: job.label, fileName: job.fileName, twistElement: job.twistElement, caption: job.caption, status: "ok", imageUrl: persistedG2 || g2.url, provider: g2.provider };
+                }
+                console.log(`[surprise-me] gpt-image-2 edit failed for ${job.label}, falling back to Photoroom Virtual Model: ${g2.error}`);
+              }
+
               const vm = await runPhotoroomVirtualModel({
                 productImageUrl: productRef,
                 bgPrompt: vmBgPrompt,
