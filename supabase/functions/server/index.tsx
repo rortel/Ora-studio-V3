@@ -12121,16 +12121,48 @@ OUTPUT JSON:
                     "16:9": "1536x1024", "4:3": "1536x1024", "3:2": "1536x1024",
                   };
                   const packshotSize = sizeMap[job.aspectRatio] || "1024x1024";
-                  const packshotPrompt = [
-                    `PRODUCT PACKSHOT — premium studio / magazine / editorial style. The garment is the hero, NO human model, NO mannequin, NO display fixture. The garment floats or rests in an atmospheric scene.`,
-                    ``,
-                    `ABSOLUTE PRODUCT FIDELITY (non-negotiable): the garment is the EXACT same product as in the reference photo. Reproduce verbatim: base colour, every embroidery (text reproduced character-for-character, same colour, same location), every printed graphic, every patch, every label / hem tag, exact neckline shape, exact placket button count and colour, exact sleeve length and cuff style, exact hem length and finish, exact fit and fabric texture. If the reference shows red 'PAPA POULE' embroidery on the left chest, the output MUST show exactly 'PAPA POULE' in the same red on the left chest.`,
-                    ``,
-                    `SCENE: ${job.scene}`,
-                    ``,
-                    `Composition: ${styleId === "magazine" ? "editorial magazine spread, bold typography hint, high contrast lighting" : styleId === "minimal" ? "clean minimalist composition, soft daylight, lots of negative space" : "studio packshot, controlled lighting, premium catalogue quality"}. Aspect ratio matches the platform. NO rendered text or letters in the image (captions stay in the social layer downstream) — only the garment's own brand identifiers (embroidery, printed logos).`,
-                  ].join("\n");
-                  console.log(`[surprise-me] gpt-image-2 packshot mode (style=${styleId}) for ${job.label}`);
+
+                  // When the operator filled the structured campaign text
+                  // fields, the packshot bakes those exact strings into the
+                  // frame as a magazine-style typography layer. Without
+                  // campaignText we keep the clean text-free packshot — the
+                  // social caption below the post carries any wording in
+                  // that case.
+                  const packTypographyLines: string[] = [];
+                  if (hasCampaignText) {
+                    if (campHeadline) packTypographyLines.push(`- HEADLINE (top of frame, very large, bold sans-serif, high contrast): "${campHeadline}"`);
+                    if (campSubhead)  packTypographyLines.push(`- SUBHEAD (smaller, just under headline): "${campSubhead}"`);
+                    if (campTagline)  packTypographyLines.push(`- TAGLINE (mid-frame or near the product, short and punchy): "${campTagline}"`);
+                    if (campBullets.length) packTypographyLines.push(`- BULLETS (left or right side, each with a tiny icon): ${campBullets.map(b => `"${b}"`).join(", ")}`);
+                    if (campBadge)    packTypographyLines.push(`- BADGE (small tilted ribbon or circular seal, eye-catching colour): "${campBadge}"`);
+                    if (campCta)      packTypographyLines.push(`- CALL-TO-ACTION (bottom, prominent button or text): "${campCta}"`);
+                    if (campFormat)   packTypographyLines.push(`- FORMAT MENTION (bottom or corner, small caps): "${campFormat}"`);
+                  }
+
+                  const packshotPrompt = hasCampaignText
+                    ? [
+                        `PREMIUM CAMPAIGN PACKSHOT — magazine ad style for social media (Instagram / TikTok / Story). The garment is the hero, NO human model, NO mannequin, NO display fixture. The garment floats or rests in an atmospheric scene with thematic accessories appropriate to the product context. Typography is rendered IN THE IMAGE, perfectly legible.`,
+                        ``,
+                        `ABSOLUTE PRODUCT FIDELITY (non-negotiable): the garment is the EXACT same product as in the reference photo. Reproduce verbatim: base colour, every embroidery (text reproduced character-for-character, same colour, same location), every printed graphic, every patch, every label / hem tag, exact neckline shape, exact placket button count and colour, exact sleeve length and cuff style, exact hem length and finish, exact fit and fabric texture. If the reference shows red 'PAPA POULE' embroidery on the left chest, the output MUST show exactly 'PAPA POULE' in the same red on the left chest.`,
+                        ``,
+                        `TYPOGRAPHY (rendered IN the image, perfectly legible, character-for-character — clean modern sans-serif for headline, softer/script for tagline unless the brand kit hints otherwise):`,
+                        ...packTypographyLines,
+                        `- The brand identifiers on the reference garment are reproduced exactly on the garment itself; do NOT duplicate them elsewhere in the layout.`,
+                        ``,
+                        `SCENE: ${job.scene}`,
+                        ``,
+                        `Composition: ${styleId === "magazine" ? "editorial magazine spread, bold typography hint, high contrast lighting" : styleId === "minimal" ? "clean minimalist composition, soft daylight, lots of negative space" : "studio packshot, controlled lighting, premium catalogue quality"}, atmospheric depth, layered foreground/midground/background, vibrant brand colours. Aspect ratio matches the platform (${job.aspectRatio}).`,
+                      ].filter(Boolean).join("\n")
+                    : [
+                        `PRODUCT PACKSHOT — premium studio / magazine / editorial style. The garment is the hero, NO human model, NO mannequin, NO display fixture. The garment floats or rests in an atmospheric scene.`,
+                        ``,
+                        `ABSOLUTE PRODUCT FIDELITY (non-negotiable): the garment is the EXACT same product as in the reference photo. Reproduce verbatim: base colour, every embroidery (text reproduced character-for-character, same colour, same location), every printed graphic, every patch, every label / hem tag, exact neckline shape, exact placket button count and colour, exact sleeve length and cuff style, exact hem length and finish, exact fit and fabric texture. If the reference shows red 'PAPA POULE' embroidery on the left chest, the output MUST show exactly 'PAPA POULE' in the same red on the left chest.`,
+                        ``,
+                        `SCENE: ${job.scene}`,
+                        ``,
+                        `Composition: ${styleId === "magazine" ? "editorial magazine spread, bold typography hint, high contrast lighting" : styleId === "minimal" ? "clean minimalist composition, soft daylight, lots of negative space" : "studio packshot, controlled lighting, premium catalogue quality"}. Aspect ratio matches the platform. NO rendered text or letters in the image (captions stay in the social layer downstream) — only the garment's own brand identifiers (embroidery, printed logos).`,
+                      ].join("\n");
+                  console.log(`[surprise-me] gpt-image-2 packshot mode (style=${styleId}, withText=${hasCampaignText}) for ${job.label}`);
                   const gPack = await callGptImage2({
                     prompt: packshotPrompt,
                     productImageUrl: productRef,
