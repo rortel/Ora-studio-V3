@@ -11314,6 +11314,28 @@ app.post("/analyze/surprise-me", async (c) => {
     const fallbackBrief = [ctxWhat && `about: ${ctxWhat}`, ctxWho && `for: ${ctxWho}`, ctxWhy && `because: ${ctxWhy}`].filter(Boolean).join(" · ");
     const brief = [String(body?.brief || "").trim(), fallbackBrief].filter(Boolean).join(". ");
 
+    // ── Structured campaign text fields (Surprise Me mode "Texte intégré") ──
+    // Replaces the placeholder heuristics that used to derive headline /
+    // subhead from job.label or the first sentence of the brief. When the
+    // operator fills these in the UI, every brand-poster shot renders the
+    // exact wording they typed — no LLM reinterpretation, no surprises.
+    // Caps mirror the UI helper text so very long inputs don't blow the
+    // prompt budget.
+    const campaignText = (body?.campaignText && typeof body.campaignText === "object") ? body.campaignText : {};
+    const campHeadline = String(campaignText.headline || "").trim().slice(0, 30);
+    const campTagline  = String(campaignText.tagline  || "").trim().slice(0, 60);
+    const campCta      = String(campaignText.cta      || "").trim().slice(0, 20);
+    const campSubhead  = String(campaignText.subhead  || "").trim().slice(0, 80);
+    const campBadge    = String(campaignText.badge    || "").trim().slice(0, 15);
+    const campBullets: string[] = Array.isArray(campaignText.bullets)
+      ? campaignText.bullets.map((b: any) => String(b || "").trim().slice(0, 40)).filter(Boolean).slice(0, 3)
+      : [];
+    const campFormat   = String(campaignText.format   || "").trim().slice(0, 30);
+    const hasCampaignText = !!(campHeadline || campTagline || campCta || campSubhead || campBadge || campBullets.length || campFormat);
+    if (hasCampaignText) {
+      console.log(`[surprise-me] campaignText filled — headline="${campHeadline}", tagline="${campTagline}", cta="${campCta}", subhead="${campSubhead.slice(0, 40)}", badge="${campBadge}", bullets=${campBullets.length}, format="${campFormat}"`);
+    }
+
     // Optional style picked by the user from the gallery on Surprise Me.
     // When present, STYLE_DIRECTIVES are injected into the planner so all
     // 6 shots share the same visual aesthetic instead of mixing styles.
@@ -12173,11 +12195,15 @@ OUTPUT JSON:
               // pixels, magazine-ad style (cf. the citrus soda KV the
               // operator used as a reference). Lifestyle mode is the
               // default: a real human wearer in a real-life scene.
+              // Poster mode triggers either when the operator filled the
+              // structured campaignText fields (explicit intent) OR when
+              // the brief / label / scene contain promotional language
+              // (auto-detected intent).
               const briefLower = (brief || "").toLowerCase();
               const labelLowerForMode = (job.label || "").toLowerCase();
               const sceneLowerForMode = (job.scene || "").toLowerCase();
               const combined = `${briefLower} ${labelLowerForMode} ${sceneLowerForMode}`;
-              const isPosterIntent =
+              const isPosterIntent = hasCampaignText ||
                 /\b(promo|promotion|sale|solde|soldes|discount|-\d+%|\d+%\s*off|deal|launch|lancement|nouveaut[ée]|new|drop|collection)\b/.test(combined) ||
                 /\b(f[êe]te|noel|noël|christmas|hanukkah|saint[- ]?valentin|valentine|p[èe]re|m[èe]re|father|mother|easter|p[âa]ques|halloween|black\s?friday|cyber\s?monday)\b/.test(combined) ||
                 /\b(campaign|campagne|advert|pub|key\s?visual|kv|poster|affiche|banner|bani[èe]re)\b/.test(combined);
@@ -12202,17 +12228,36 @@ OUTPUT JSON:
 
               let g2Prompt: string;
               if (isPosterIntent) {
-                // BRAND POSTER MODE — commercial magazine ad / KV style.
-                // gpt-image-2 renders typography in-image. We hand it the
-                // headline and the layout cues; the polo is the hero,
-                // worn by a human (not a mannequin), with the campaign
-                // copy baked into the frame.
-                const headline = (job.overlayText || job.twistElement || job.label || "").toString().slice(0, 40).trim() || "FÊTE DES PÈRES";
-                const subhead = (brief || "").split(/[.!?\n]/)[0].slice(0, 80).trim();
+                // BRAND POSTER MODE — premium social campaign post with
+                // typography baked into the image. When campaignText is
+                // filled by the operator we use the exact wording typed;
+                // otherwise we fall back to heuristics derived from the
+                // brief and label.
+                const headline = campHeadline
+                  || (job.overlayText || job.twistElement || job.label || "").toString().slice(0, 40).trim()
+                  || "";
+                const subhead = campSubhead
+                  || (brief || "").split(/[.!?\n]/)[0].slice(0, 80).trim()
+                  || "";
+                const tagline = campTagline;
+                const cta = campCta;
+                const badge = campBadge;
+                const bullets = campBullets;
+                const formatMention = campFormat;
+
+                const typographyLines: string[] = [];
+                if (headline) typographyLines.push(`- HEADLINE (top of frame, very large, bold sans-serif): "${headline}"`);
+                if (subhead)  typographyLines.push(`- SUBHEAD (smaller, just under headline): "${subhead}"`);
+                if (tagline)  typographyLines.push(`- TAGLINE (mid-frame or near the product, short and punchy): "${tagline}"`);
+                if (bullets.length) typographyLines.push(`- BULLETS (left or right side, each with a tiny icon): ${bullets.map(b => `"${b}"`).join(", ")}`);
+                if (badge)    typographyLines.push(`- BADGE (small tilted ribbon or circular seal, eye-catching colour): "${badge}"`);
+                if (cta)      typographyLines.push(`- CALL-TO-ACTION (bottom, prominent button or text): "${cta}"`);
+                if (formatMention) typographyLines.push(`- FORMAT MENTION (bottom or corner, small caps): "${formatMention}"`);
+
                 g2Prompt = [
-                  `COMMERCIAL CAMPAIGN POSTER — magazine ad / key-visual style, premium quality, bold composition.`,
+                  `PREMIUM SOCIAL CAMPAIGN POST — magazine-quality brand campaign for social media (Instagram / TikTok / Story). Typography rendered IN THE IMAGE, perfectly legible, no gibberish.`,
                   ``,
-                  `THE HERO: a REAL HUMAN MODEL wearing the exact garment from the reference photo, in a believable real-life scene that matches the brief.`,
+                  `THE HERO: a REAL HUMAN MODEL wearing the exact garment from the reference photo, in a believable real-life scene aligned with the brand identity. Thematic accessories appropriate to the product context (contextual, not generic decorative items — e.g. for a dad-focused polo: coffee mug, book, watch, sunglasses; never imposed accessories).`,
                   ``,
                   noMannequinDirective,
                   ``,
@@ -12220,14 +12265,13 @@ OUTPUT JSON:
                   ``,
                   fidelityDirective,
                   ``,
-                  `TYPOGRAPHY (must be rendered IN the image, perfectly legible, no gibberish — use a clean modern sans-serif unless the brand kit says otherwise):`,
-                  `- HEADLINE (top of frame, large, high contrast): "${headline}"`,
-                  subhead ? `- SUBHEAD (just under headline, smaller): "${subhead}"` : null,
-                  `- The brand name from the reference garment is reproduced exactly on the garment itself; do NOT duplicate it elsewhere in the layout unless the brief asks.`,
+                  `TYPOGRAPHY (must be rendered IN the image, perfectly legible, character-for-character — use a clean modern sans-serif for headline and a softer/script for tagline unless the brand kit hints otherwise):`,
+                  ...typographyLines,
+                  `- The brand name on the reference garment is reproduced exactly on the garment itself; do NOT duplicate it elsewhere in the layout.`,
                   ``,
                   `SCENE: ${job.scene}`,
                   ``,
-                  `Composition: hero centered or rule-of-thirds, eye-level or slight low angle, atmospheric depth, golden / editorial lighting, premium magazine quality. Aspect ratio matches the platform.`,
+                  `Composition: hero centered or rule-of-thirds, atmospheric depth, magazine-cover gravitas, layered foreground/midground/background, vibrant brand colours. Aspect ratio matches the platform (${job.aspectRatio}).`,
                 ].filter(Boolean).join("\n");
               } else {
                 // LIFESTYLE MODE — real human wearing the product in a

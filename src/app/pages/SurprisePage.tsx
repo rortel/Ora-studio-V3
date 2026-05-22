@@ -178,6 +178,21 @@ function SurpriseContent() {
   // as `brief` override so the planner gets it directly without going through
   // the chip composition path.
   const [simpleBrief, setSimpleBrief] = useState("");
+  // ── Structured campaign text fields ──
+  // Filled by the operator in the "Texte intégré" panel below the Brief.
+  // When any field is non-empty, the server triggers BRAND POSTER mode in
+  // the Surprise Me pipeline: gpt-image-2 bakes the exact wording into the
+  // generated visuals. Three fields are shown by default (headline,
+  // tagline, CTA); the rest live behind a "Plus d'éléments" toggle so a
+  // quick merchant flow stays light.
+  const [campHeadline, setCampHeadline] = useState("");
+  const [campTagline, setCampTagline]   = useState("");
+  const [campCta, setCampCta]           = useState("");
+  const [campSubhead, setCampSubhead]   = useState("");
+  const [campBadge, setCampBadge]       = useState("");
+  const [campBullets, setCampBullets]   = useState<[string, string, string]>(["", "", ""]);
+  const [campFormat, setCampFormat]     = useState("");
+  const [showCampMore, setShowCampMore] = useState(false);
   // Bottom-sheet style picker — opened when the Style card is clicked.
   // Renders the existing StylePicker (UGC / Lifestyle / Editorial /
   // Studio / Magazine / Minimal) in a modal so picking a style stays
@@ -779,6 +794,15 @@ function SurpriseContent() {
     platformFormats?: Record<string, "image" | "film">;
     creativity?: 1 | 2 | 3 | 4;
     assetCount?: number;
+    campaignText?: {
+      headline?: string;
+      tagline?: string;
+      cta?: string;
+      subhead?: string;
+      badge?: string;
+      bullets?: string[];
+      format?: string;
+    };
   }) => {
     if (busy) return;
     setBusy(true);
@@ -857,6 +881,23 @@ function SurpriseContent() {
         // Ideogram Remix at high image_weight to preserve the subject).
         subjectKind,
         brief: override?.brief || undefined,
+        // Forward the structured campaign text fields (filled in the
+        // "Texte intégré" panel). The server bakes these into the
+        // gpt-image-2 prompt when any field is non-empty, triggering
+        // brand-poster mode where typography is rendered inside the
+        // generated visuals — the operator's exact wording, no LLM
+        // reinterpretation.
+        campaignText: override?.campaignText && Object.values(override.campaignText).some(v => Array.isArray(v) ? v.some(x => (x || "").trim()) : (v || "").trim())
+          ? {
+              headline: override.campaignText.headline || undefined,
+              tagline:  override.campaignText.tagline  || undefined,
+              cta:      override.campaignText.cta      || undefined,
+              subhead:  override.campaignText.subhead  || undefined,
+              badge:    override.campaignText.badge    || undefined,
+              bullets:  Array.isArray(override.campaignText.bullets) ? override.campaignText.bullets.filter(b => (b || "").trim()) : undefined,
+              format:   override.campaignText.format   || undefined,
+            }
+          : undefined,
         context: override?.brief ? undefined : (() => {
           // Compose ctxWhy from intent + key message chips + CTA chip so the
           // planner gets fully prescriptive guidance with zero free-text input
@@ -1389,6 +1430,62 @@ function SurpriseContent() {
                 </div>
               </div>
 
+              {/* ── Texte intégré dans les visuels ── */}
+              {/* Drives BRAND POSTER mode on the server. When any of these
+               *  fields are filled, gpt-image-2 bakes the exact text into
+               *  every generated visual (headline, tagline, CTA, etc.).
+               *  Three fields are always visible; four more behind a
+               *  toggle so the quick-merchant flow stays light. */}
+              <div
+                className="rounded-xl p-3.5 mt-3 transition-all"
+                style={{
+                  background: (campHeadline || campTagline || campCta) ? "rgba(255,107,71,0.06)" : "rgba(17,17,17,0.025)",
+                  border: `1px solid ${(campHeadline || campTagline || campCta) ? "rgba(255,107,71,0.35)" : "rgba(17,17,17,0.06)"}`,
+                }}
+              >
+                <div className="text-[10px] font-mono uppercase tracking-[0.18em] mb-2.5 flex items-center justify-between gap-2" style={{ color: MUTED }}>
+                  <span>Texte intégré dans les visuels <span style={{ fontWeight: 400, textTransform: "none", letterSpacing: 0 }}>(optionnel)</span></span>
+                  {(campHeadline || campTagline || campCta || campSubhead || campBadge || campBullets.some(b => b.trim()) || campFormat) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCampHeadline(""); setCampTagline(""); setCampCta("");
+                        setCampSubhead(""); setCampBadge(""); setCampBullets(["", "", ""]);
+                        setCampFormat(""); setShowCampMore(false);
+                      }}
+                      className="text-[9.5px] hover:text-black transition"
+                      style={{ color: MUTED, fontWeight: 500, textTransform: "uppercase", letterSpacing: "0.15em" }}
+                    >
+                      Effacer
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  <CampField label="Titre principal" placeholder="ex: FÊTE DES PÈRES" value={campHeadline} onChange={setCampHeadline} maxLength={30} />
+                  <CampField label="Accroche" placeholder="ex: Stylé. Comme lui." value={campTagline} onChange={setCampTagline} maxLength={60} />
+                  <CampField label="Call-to-action" placeholder="ex: Shop now" value={campCta} onChange={setCampCta} maxLength={20} />
+                </div>
+                {showCampMore ? (
+                  <div className="mt-3 pt-3 grid grid-cols-1 md:grid-cols-2 gap-2" style={{ borderTop: `1px solid ${BORDER}` }}>
+                    <CampField label="Sous-titre" placeholder="ex: Pour les papas modernes" value={campSubhead} onChange={setCampSubhead} maxLength={80} />
+                    <CampField label="Badge / Sceau" placeholder="ex: -20% · NOUVEAU · LIMITÉ" value={campBadge} onChange={setCampBadge} maxLength={15} />
+                    <CampField label="Point clé 1" placeholder="ex: Coton bio" value={campBullets[0]} onChange={(v) => setCampBullets(prev => [v, prev[1], prev[2]])} maxLength={40} />
+                    <CampField label="Point clé 2" placeholder="ex: Coupe ajustée" value={campBullets[1]} onChange={(v) => setCampBullets(prev => [prev[0], v, prev[2]])} maxLength={40} />
+                    <CampField label="Point clé 3" placeholder="ex: Made in France" value={campBullets[2]} onChange={(v) => setCampBullets(prev => [prev[0], prev[1], v])} maxLength={40} />
+                    <CampField label="Mention format" placeholder="ex: Tailles S-XXL" value={campFormat} onChange={setCampFormat} maxLength={30} />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowCampMore(true)}
+                    className="mt-2.5 text-[11px] hover:text-black transition inline-flex items-center gap-1"
+                    style={{ color: MUTED, fontWeight: 500 }}
+                  >
+                    + Ajouter sous-titre, badge, 3 points clés, format
+                  </button>
+                )}
+              </div>
+
               {/* Action row */}
               <div className="flex flex-wrap items-center gap-2.5 md:gap-3 px-1 pt-2" style={{ borderTop: `1px solid ${BORDER}` }}>
                 {/* Image / Video pill */}
@@ -1573,7 +1670,19 @@ function SurpriseContent() {
                       const forcedFormats = Object.fromEntries(
                         platformPicks.map((p) => [p.id, mediaType === "film" ? "film" as const : "image" as const])
                       );
-                      handleSurprise({ brief: composedBrief, platformFormats: forcedFormats });
+                      handleSurprise({
+                        brief: composedBrief,
+                        platformFormats: forcedFormats,
+                        campaignText: {
+                          headline: campHeadline,
+                          tagline: campTagline,
+                          cta: campCta,
+                          subhead: campSubhead,
+                          badge: campBadge,
+                          bullets: campBullets,
+                          format: campFormat,
+                        },
+                      });
                     }}
                     disabled={busy || (productPhotos.length === 0 && !scrapedProduct && !simpleBrief.trim())}
                     className="inline-flex items-center justify-center w-10 h-10 rounded-full transition disabled:opacity-40 disabled:cursor-not-allowed hover:opacity-90"
@@ -3242,6 +3351,36 @@ function GenerationProgress({ stage, mediaType, assetCount, requestId, accessTok
 }
 
 /* ─── Inline fill-in-the-blank field that blends with the sentence ─── */
+/**
+ * Compact labelled input for the "Texte intégré" panel.
+ * Each input renders its label above the field so the operator can
+ * scan the form vertically and fill what matters without having to
+ * read placeholders one by one. The character counter is intentional:
+ * the server caps each value at the same maxLength, so a counter that
+ * matches the cap removes ambiguity about why a long input is truncated.
+ */
+function CampField({ label, placeholder, value, onChange, maxLength }: {
+  label: string; placeholder: string; value: string; onChange: (v: string) => void; maxLength: number;
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="text-[9.5px] font-mono uppercase tracking-[0.12em] flex items-center justify-between" style={{ color: MUTED }}>
+        <span>{label}</span>
+        {value && <span style={{ color: value.length >= maxLength ? PINK : MUTED, opacity: 0.65 }}>{value.length}/{maxLength}</span>}
+      </div>
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value.slice(0, maxLength))}
+        placeholder={placeholder}
+        maxLength={maxLength}
+        className="w-full text-[12.5px] px-2.5 py-1.5 rounded-md bg-white outline-none transition"
+        style={{ color: TEXT, border: `1px solid ${value ? "rgba(255,107,71,0.35)" : BORDER}`, fontFamily: "inherit" }}
+      />
+    </div>
+  );
+}
+
 function InlineField({ value, onChange, placeholder, widthCh }: {
   value: string; onChange: (v: string) => void; placeholder: string; widthCh: number;
 }) {
